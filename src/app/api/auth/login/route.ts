@@ -6,6 +6,7 @@ import {
   signSessionToken,
   type UserRole,
 } from "@/lib/auth";
+import { getFallbackStore, withDbFallback } from "@/lib/fallback-store";
 
 export const dynamic = "force-dynamic";
 
@@ -24,7 +25,11 @@ export async function POST(request: Request) {
       );
     }
 
-    const user = await prisma.user.findUnique({ where: { email } });
+    const user = await withDbFallback(
+      () => prisma.user.findUnique({ where: { email } }),
+      () => getFallbackStore().users.find((u) => u.email === email) ?? null
+    );
+
     if (!user) {
       return NextResponse.json(
         { error: "Invalid email or password" },

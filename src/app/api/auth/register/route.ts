@@ -6,6 +6,7 @@ import {
   signSessionToken,
   type UserRole,
 } from "@/lib/auth";
+import { getFallbackStore, withDbFallback } from "@/lib/fallback-store";
 
 export const dynamic = "force-dynamic";
 
@@ -30,36 +31,65 @@ export async function POST(request: Request) {
       );
     }
 
-    const existing = await prisma.user.findUnique({ where: { email } });
-    if (existing) {
+    const passwordHash = await bcrypt.hash(password, 10);
+
+    const result = await withDbFallback(
+      async () => {
+        const existing = await prisma.user.findUnique({ where: { email } });
+        if (existing) return { conflict: true as const };
+
+        const user = await prisma.user.create({
+          data: { email, name, passwordHash, role, phone, locality },
+        });
+        await prisma.notification.create({
+          data: {
+            userId: user.id,
+            title: "Welcome to City Life AI",
+            body: "Your civic account is active. Explore interactive 3D maps, bookmarks, and safety alerts.",
+            type: "INFO",
+            link: "/map",
+          },
+        });
+        return { conflict: false as const, user };
+      },
+      () => {
+        const s = getFallbackStore();
+        if (s.users.some((u) => u.email === email)) {
+          return { conflict: true as const };
+        }
+        const user = {
+          id: `user-${Date.now()}`,
+          email,
+          name,
+          passwordHash,
+          role,
+          phone,
+          locality,
+          createdAt: new Date(),
+        };
+        s.users.push(user);
+        s.notifications.unshift({
+          id: `notif-${Date.now()}`,
+          userId: user.id,
+          title: "Welcome to City Life AI",
+          body: "Your civic account is active. Explore interactive 3D maps, bookmarks, and safety alerts.",
+          type: "INFO",
+          read: false,
+          link: "/map",
+          createdAt: new Date(),
+        });
+        return { conflict: false as const, user };
+      }
+    );
+
+    if (result.conflict) {
       return NextResponse.json(
         { error: "An account with this email already exists" },
         { status: 409 }
       );
     }
 
-    const passwordHash = await bcrypt.hash(password, 10);
-    const user = await prisma.user.create({
-      data: {
-        email,
-        name,
-        passwordHash,
-        role,
-        phone,
-        locality,
-      },
-    });
-
-    await prisma.notification.create({
-      data: {
-        userId: user.id,
-        title: "Welcome to City Life AI",
-        body: "Your civic account is active. Explore interactive 3D maps, bookmarks, and safety alerts.",
-        type: "INFO",
-        link: "/map",
-      },
-    });
-
+    const { user } = result;
     const token = await signSessionToken({
       userId: user.id,
       email: user.email,

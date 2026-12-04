@@ -2,6 +2,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getSession } from "@/lib/auth";
 import { validateHazardsCsv, validatePlacesCsv } from "@/lib/csv";
+import { getFallbackStore, withDbFallback } from "@/lib/fallback-store";
 
 export const dynamic = "force-dynamic";
 
@@ -27,10 +28,11 @@ export async function POST(request: NextRequest) {
     }
 
     if (datasetType === "PLACES") {
-      const wards = await prisma.ward.findMany({
-        select: { id: true, code: true },
-      });
-      const wardByCode = new Map(wards.map((w) => [w.code.toUpperCase(), w.id]));
+      const wards = await withDbFallback(
+        () => prisma.ward.findMany({ select: { id: true, code: true, name: true } }),
+        () => getFallbackStore().wards.map((w) => ({ id: w.id, code: w.code, name: w.name }))
+      );
+      const wardByCode = new Map(wards.map((w) => [w.code.toUpperCase(), w]));
       const { validRows, errors } = validatePlacesCsv(
         csvText,
         new Set(wardByCode.keys())
@@ -47,36 +49,70 @@ export async function POST(request: NextRequest) {
         );
       }
 
-      await prisma.$transaction(async (tx) => {
-        await tx.place.createMany({
-          data: validRows.map((r) => ({
-            name: r.name,
-            category: r.category,
-            wardId: wardByCode.get(r.wardCode)!,
-            lat: r.lat,
-            lng: r.lng,
-            rating: r.rating,
-            priceTier: r.priceTier,
-            address: r.address,
-            description: r.description,
-            openHours: r.openHours,
-            tags: r.tags,
-          })),
-        });
+      await withDbFallback(
+        () =>
+          prisma.$transaction(async (tx) => {
+            await tx.place.createMany({
+              data: validRows.map((r) => ({
+                name: r.name,
+                category: r.category,
+                wardId: wardByCode.get(r.wardCode)!.id,
+                lat: r.lat,
+                lng: r.lng,
+                rating: r.rating,
+                priceTier: r.priceTier,
+                address: r.address,
+                description: r.description,
+                openHours: r.openHours,
+                tags: r.tags,
+              })),
+            });
 
-        await tx.auditLog.create({
-          data: {
-            actorId: session.userId,
+            await tx.auditLog.create({
+              data: {
+                actorId: session.userId,
+                action: "CSV_IMPORTED",
+                targetType: "Place",
+                targetId: `BATCH-${validRows.length}`,
+                metadataJson: JSON.stringify({
+                  datasetType: "PLACES",
+                  importedCount: validRows.length,
+                }),
+              },
+            });
+          }),
+        () => {
+          const s = getFallbackStore();
+          validRows.forEach((r, idx) => {
+            const w = wardByCode.get(r.wardCode)!;
+            s.places.push({
+              id: `csv-p-${Date.now()}-${idx}`,
+              name: r.name,
+              category: r.category,
+              wardId: w.id,
+              lat: r.lat,
+              lng: r.lng,
+              rating: r.rating,
+              reviewCount: 1,
+              priceTier: r.priceTier,
+              address: r.address,
+              description: r.description,
+              openHours: r.openHours,
+              tags: r.tags,
+              ward: { id: w.id, name: w.name, code: w.code },
+            });
+          });
+          s.auditLogs.unshift({
+            id: `aud-${Date.now()}`,
             action: "CSV_IMPORTED",
             targetType: "Place",
             targetId: `BATCH-${validRows.length}`,
-            metadataJson: JSON.stringify({
-              datasetType: "PLACES",
-              importedCount: validRows.length,
-            }),
-          },
-        });
-      });
+            metadataJson: JSON.stringify({ datasetType: "PLACES", importedCount: validRows.length }),
+            createdAt: new Date(),
+            actor: { name: session.name, email: session.email },
+          });
+        }
+      );
 
       return NextResponse.json({
         importedCount: validRows.length,
@@ -97,35 +133,70 @@ export async function POST(request: NextRequest) {
         );
       }
 
-      await prisma.$transaction(async (tx) => {
-        await tx.hazardReport.createMany({
-          data: validRows.map((r) => ({
-            title: r.title,
-            type: r.type,
-            severity: r.severity,
-            status: "VERIFIED",
-            lat: r.lat,
-            lng: r.lng,
-            address: r.address,
-            description: r.description,
-            upvotes: 1,
-            reporterId: session.userId,
-          })),
-        });
+      await withDbFallback(
+        () =>
+          prisma.$transaction(async (tx) => {
+            await tx.hazardReport.createMany({
+              data: validRows.map((r) => ({
+                title: r.title,
+                type: r.type,
+                severity: r.severity,
+                status: "VERIFIED",
+                lat: r.lat,
+                lng: r.lng,
+                address: r.address,
+                description: r.description,
+                upvotes: 1,
+                reporterId: session.userId,
+              })),
+            });
 
-        await tx.auditLog.create({
-          data: {
-            actorId: session.userId,
+            await tx.auditLog.create({
+              data: {
+                actorId: session.userId,
+                action: "CSV_IMPORTED",
+                targetType: "HazardReport",
+                targetId: `BATCH-${validRows.length}`,
+                metadataJson: JSON.stringify({
+                  datasetType: "HAZARDS",
+                  importedCount: validRows.length,
+                }),
+              },
+            });
+          }),
+        () => {
+          const s = getFallbackStore();
+          validRows.forEach((r, idx) => {
+            s.hazards.unshift({
+              id: `csv-h-${Date.now()}-${idx}`,
+              title: r.title,
+              type: r.type,
+              severity: r.severity,
+              status: "VERIFIED",
+              lat: r.lat,
+              lng: r.lng,
+              address: r.address,
+              description: r.description,
+              upvotes: 1,
+              reporterId: session.userId,
+              reporterName: session.name,
+              reporterEmail: session.email,
+              resolutionNote: null,
+              createdAt: new Date(),
+              upvoterIds: [session.userId],
+            });
+          });
+          s.auditLogs.unshift({
+            id: `aud-${Date.now()}`,
             action: "CSV_IMPORTED",
             targetType: "HazardReport",
             targetId: `BATCH-${validRows.length}`,
-            metadataJson: JSON.stringify({
-              datasetType: "HAZARDS",
-              importedCount: validRows.length,
-            }),
-          },
-        });
-      });
+            metadataJson: JSON.stringify({ datasetType: "HAZARDS", importedCount: validRows.length }),
+            createdAt: new Date(),
+            actor: { name: session.name, email: session.email },
+          });
+        }
+      );
 
       return NextResponse.json({
         importedCount: validRows.length,

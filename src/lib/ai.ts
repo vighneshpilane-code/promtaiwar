@@ -1,4 +1,5 @@
 import { prisma } from "@/lib/prisma";
+import { getFallbackStore, withDbFallback } from "@/lib/fallback-store";
 
 export interface AssistantResponse {
   reply: string;
@@ -13,26 +14,41 @@ export interface AssistantResponse {
 export async function generateCityAssistantReply(
   prompt: string
 ): Promise<AssistantResponse> {
-  const [wards, places, hazards, alerts, latestStats] = await Promise.all([
-    prisma.ward.findMany({ orderBy: { code: "asc" } }),
-    prisma.place.findMany({
-      include: { ward: { select: { name: true } } },
-      orderBy: { rating: "desc" },
-    }),
-    prisma.hazardReport.findMany({
-      where: { status: { in: ["VERIFIED", "PENDING"] } },
-      orderBy: { upvotes: "desc" },
-    }),
-    prisma.emergencyAlert.findMany({
-      where: { active: true },
-      orderBy: { createdAt: "desc" },
-    }),
-    prisma.demographicStat.findMany({
-      where: { year: 2025 },
-      include: { ward: { select: { name: true, areaSqKm: true, transitScore: true } } },
-      orderBy: { densityPerSqKm: "desc" },
-    }),
-  ]);
+  const [wards, places, hazards, alerts, latestStats] = await withDbFallback(
+    () =>
+      Promise.all([
+        prisma.ward.findMany({ orderBy: { code: "asc" } }),
+        prisma.place.findMany({
+          include: { ward: { select: { name: true } } },
+          orderBy: { rating: "desc" },
+        }),
+        prisma.hazardReport.findMany({
+          where: { status: { in: ["VERIFIED", "PENDING"] } },
+          orderBy: { upvotes: "desc" },
+        }),
+        prisma.emergencyAlert.findMany({
+          where: { active: true },
+          orderBy: { createdAt: "desc" },
+        }),
+        prisma.demographicStat.findMany({
+          where: { year: 2025 },
+          include: { ward: { select: { name: true, areaSqKm: true, transitScore: true } } },
+          orderBy: { densityPerSqKm: "desc" },
+        }),
+      ]),
+    () => {
+      const s = getFallbackStore();
+      return [
+        s.wards,
+        s.places,
+        s.hazards.filter((h) => ["VERIFIED", "PENDING"].includes(h.status)),
+        s.alerts.filter((a) => a.active),
+        s.demographics
+          .filter((d) => d.year === 2025)
+          .sort((a, b) => b.densityPerSqKm - a.densityPerSqKm),
+      ] as const;
+    }
+  );
 
   const groundedContext = {
     wards: wards.map((w) => ({

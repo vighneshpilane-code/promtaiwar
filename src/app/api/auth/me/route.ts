@@ -7,6 +7,7 @@ import {
   signSessionToken,
   type UserRole,
 } from "@/lib/auth";
+import { getFallbackStore, withDbFallback } from "@/lib/fallback-store";
 
 export const dynamic = "force-dynamic";
 
@@ -17,37 +18,60 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ user: null, unreadCount: 0, bookmarkPlaceIds: [] });
     }
 
-    const [user, unreadCount, bookmarks] = await Promise.all([
-      prisma.user.findUnique({
-        where: { id: session.userId },
-        select: {
-          id: true,
-          email: true,
-          name: true,
-          role: true,
-          phone: true,
-          locality: true,
-          createdAt: true,
-        },
-      }),
-      prisma.notification.count({
-        where: { userId: session.userId, read: false },
-      }),
-      prisma.bookmark.findMany({
-        where: { userId: session.userId },
-        select: { placeId: true },
-      }),
-    ]);
+    const data = await withDbFallback(
+      async () => {
+        const [user, unreadCount, bookmarks] = await Promise.all([
+          prisma.user.findUnique({
+            where: { id: session.userId },
+            select: {
+              id: true,
+              email: true,
+              name: true,
+              role: true,
+              phone: true,
+              locality: true,
+              createdAt: true,
+            },
+          }),
+          prisma.notification.count({
+            where: { userId: session.userId, read: false },
+          }),
+          prisma.bookmark.findMany({
+            where: { userId: session.userId },
+            select: { placeId: true },
+          }),
+        ]);
+        return { user, unreadCount, bookmarkPlaceIds: bookmarks.map((b) => b.placeId) };
+      },
+      () => {
+        const s = getFallbackStore();
+        const found = s.users.find((u) => u.id === session.userId);
+        if (!found) return { user: null, unreadCount: 0, bookmarkPlaceIds: [] };
+        return {
+          user: {
+            id: found.id,
+            email: found.email,
+            name: found.name,
+            role: found.role,
+            phone: found.phone,
+            locality: found.locality,
+            createdAt: found.createdAt,
+          },
+          unreadCount: s.notifications.filter(
+            (n) => n.userId === session.userId && !n.read
+          ).length,
+          bookmarkPlaceIds: s.bookmarks
+            .filter((b) => b.userId === session.userId)
+            .map((b) => b.placeId),
+        };
+      }
+    );
 
-    if (!user) {
+    if (!data.user) {
       return NextResponse.json({ user: null, unreadCount: 0, bookmarkPlaceIds: [] });
     }
 
-    return NextResponse.json({
-      user,
-      unreadCount,
-      bookmarkPlaceIds: bookmarks.map((b) => b.placeId),
-    });
+    return NextResponse.json(data);
   } catch {
     return NextResponse.json({ user: null, unreadCount: 0, bookmarkPlaceIds: [] });
   }
@@ -70,53 +94,84 @@ export async function PATCH(request: NextRequest) {
       : undefined;
     const newPassword = body.newPassword ? String(body.newPassword) : undefined;
 
-    const user = await prisma.user.findUnique({ where: { id: session.userId } });
-    if (!user) {
-      return NextResponse.json({ error: "User not found" }, { status: 404 });
+    if (newPassword && newPassword.length < 6) {
+      return NextResponse.json(
+        { error: "New password must be at least 6 characters" },
+        { status: 400 }
+      );
+    }
+    if (newPassword && !currentPassword) {
+      return NextResponse.json(
+        { error: "Current password is required to set a new password" },
+        { status: 400 }
+      );
     }
 
-    let passwordHashUpdate: string | undefined;
-    if (newPassword) {
-      if (newPassword.length < 6) {
-        return NextResponse.json(
-          { error: "New password must be at least 6 characters" },
-          { status: 400 }
-        );
+    const outcome = await withDbFallback(
+      async () => {
+        const user = await prisma.user.findUnique({ where: { id: session.userId } });
+        if (!user) return { error: "User not found", status: 404 as const };
+
+        let passwordHashUpdate: string | undefined;
+        if (newPassword && currentPassword) {
+          const matches = await bcrypt.compare(currentPassword, user.passwordHash);
+          if (!matches) {
+            return { error: "Current password is incorrect", status: 400 as const };
+          }
+          passwordHashUpdate = await bcrypt.hash(newPassword, 10);
+        }
+
+        const updated = await prisma.user.update({
+          where: { id: user.id },
+          data: {
+            ...(name ? { name } : {}),
+            ...(phone !== undefined ? { phone: phone || null } : {}),
+            ...(locality !== undefined ? { locality: locality || null } : {}),
+            ...(passwordHashUpdate ? { passwordHash: passwordHashUpdate } : {}),
+          },
+          select: {
+            id: true,
+            email: true,
+            name: true,
+            role: true,
+            phone: true,
+            locality: true,
+          },
+        });
+        return { user: updated, status: 200 as const };
+      },
+      async () => {
+        const user = getFallbackStore().users.find((u) => u.id === session.userId);
+        if (!user) return { error: "User not found", status: 404 as const };
+        if (newPassword && currentPassword) {
+          const matches = await bcrypt.compare(currentPassword, user.passwordHash);
+          if (!matches) {
+            return { error: "Current password is incorrect", status: 400 as const };
+          }
+          user.passwordHash = await bcrypt.hash(newPassword, 10);
+        }
+        if (name) user.name = name;
+        if (phone !== undefined) user.phone = phone || null;
+        if (locality !== undefined) user.locality = locality || null;
+        return {
+          user: {
+            id: user.id,
+            email: user.email,
+            name: user.name,
+            role: user.role,
+            phone: user.phone,
+            locality: user.locality,
+          },
+          status: 200 as const,
+        };
       }
-      if (!currentPassword) {
-        return NextResponse.json(
-          { error: "Current password is required to set a new password" },
-          { status: 400 }
-        );
-      }
-      const matches = await bcrypt.compare(currentPassword, user.passwordHash);
-      if (!matches) {
-        return NextResponse.json(
-          { error: "Current password is incorrect" },
-          { status: 400 }
-        );
-      }
-      passwordHashUpdate = await bcrypt.hash(newPassword, 10);
+    );
+
+    if ("error" in outcome) {
+      return NextResponse.json({ error: outcome.error }, { status: outcome.status });
     }
 
-    const updated = await prisma.user.update({
-      where: { id: user.id },
-      data: {
-        ...(name ? { name } : {}),
-        ...(phone !== undefined ? { phone: phone || null } : {}),
-        ...(locality !== undefined ? { locality: locality || null } : {}),
-        ...(passwordHashUpdate ? { passwordHash: passwordHashUpdate } : {}),
-      },
-      select: {
-        id: true,
-        email: true,
-        name: true,
-        role: true,
-        phone: true,
-        locality: true,
-      },
-    });
-
+    const updated = outcome.user;
     const token = await signSessionToken({
       userId: updated.id,
       email: updated.email,

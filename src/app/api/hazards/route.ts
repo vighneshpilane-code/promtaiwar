@@ -2,6 +2,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getSession } from "@/lib/auth";
 import { HAZARD_SEVERITIES, HAZARD_TYPES } from "@/lib/utils";
+import { getFallbackStore, withDbFallback } from "@/lib/fallback-store";
 
 export const dynamic = "force-dynamic";
 
@@ -13,43 +14,71 @@ export async function GET(request: NextRequest) {
     const type = searchParams.get("type")?.trim().toUpperCase();
     const mine = searchParams.get("mine") === "true";
 
-    const where: Record<string, unknown> = {};
-    if (status && status !== "ALL") where.status = status;
-    if (type && type !== "ALL") where.type = type;
-    if (mine) {
-      if (!session) {
-        return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-      }
-      where.reporterId = session.userId;
+    if (mine && !session) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 
-    const reports = await prisma.hazardReport.findMany({
-      where,
-      include: {
-        reporter: { select: { name: true, role: true } },
-        upvoteRecords: session
-          ? { where: { userId: session.userId }, select: { id: true } }
-          : false,
-      },
-      orderBy: [{ createdAt: "desc" }],
-    });
+    const formatted = await withDbFallback(
+      async () => {
+        const where: Record<string, unknown> = {};
+        if (status && status !== "ALL") where.status = status;
+        if (type && type !== "ALL") where.type = type;
+        if (mine && session) where.reporterId = session.userId;
 
-    const formatted = reports.map((r) => ({
-      id: r.id,
-      title: r.title,
-      description: r.description,
-      type: r.type,
-      severity: r.severity,
-      status: r.status,
-      lat: r.lat,
-      lng: r.lng,
-      address: r.address,
-      upvotes: r.upvotes,
-      resolutionNote: r.resolutionNote,
-      createdAt: r.createdAt,
-      reporterName: r.reporter.name,
-      hasUpvoted: Array.isArray(r.upvoteRecords) && r.upvoteRecords.length > 0,
-    }));
+        const reports = await prisma.hazardReport.findMany({
+          where,
+          include: {
+            reporter: { select: { name: true, role: true } },
+            upvoteRecords: session
+              ? { where: { userId: session.userId }, select: { id: true } }
+              : false,
+          },
+          orderBy: [{ createdAt: "desc" }],
+        });
+
+        return reports.map((r) => ({
+          id: r.id,
+          title: r.title,
+          description: r.description,
+          type: r.type,
+          severity: r.severity,
+          status: r.status,
+          lat: r.lat,
+          lng: r.lng,
+          address: r.address,
+          upvotes: r.upvotes,
+          resolutionNote: r.resolutionNote,
+          createdAt: r.createdAt,
+          reporterName: r.reporter.name,
+          hasUpvoted: Array.isArray(r.upvoteRecords) && r.upvoteRecords.length > 0,
+        }));
+      },
+      () => {
+        return getFallbackStore().hazards
+          .filter((r) => {
+            if (status && status !== "ALL" && r.status !== status) return false;
+            if (type && type !== "ALL" && r.type !== type) return false;
+            if (mine && session && r.reporterId !== session.userId) return false;
+            return true;
+          })
+          .map((r) => ({
+            id: r.id,
+            title: r.title,
+            description: r.description,
+            type: r.type,
+            severity: r.severity,
+            status: r.status,
+            lat: r.lat,
+            lng: r.lng,
+            address: r.address,
+            upvotes: r.upvotes,
+            resolutionNote: r.resolutionNote,
+            createdAt: r.createdAt,
+            reporterName: r.reporterName,
+            hasUpvoted: session ? r.upvoterIds.includes(session.userId) : false,
+          }));
+      }
+    );
 
     return NextResponse.json({ reports: formatted });
   } catch (err) {
@@ -99,24 +128,50 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const report = await prisma.hazardReport.create({
-      data: {
-        title,
-        description,
-        type,
-        severity,
-        status: "PENDING",
-        lat,
-        lng,
-        address,
-        upvotes: 1,
-        reporterId: session.userId,
+    const report = await withDbFallback(
+      async () => {
+        const created = await prisma.hazardReport.create({
+          data: {
+            title,
+            description,
+            type,
+            severity,
+            status: "PENDING",
+            lat,
+            lng,
+            address,
+            upvotes: 1,
+            reporterId: session.userId,
+          },
+        });
+        await prisma.hazardUpvote.create({
+          data: { reportId: created.id, userId: session.userId },
+        });
+        return created;
       },
-    });
-
-    await prisma.hazardUpvote.create({
-      data: { reportId: report.id, userId: session.userId },
-    });
+      () => {
+        const item = {
+          id: `hz-${Date.now()}`,
+          title,
+          description,
+          type,
+          severity,
+          status: "PENDING",
+          lat,
+          lng,
+          address,
+          upvotes: 1,
+          reporterId: session.userId,
+          reporterName: session.name,
+          reporterEmail: session.email,
+          resolutionNote: null,
+          createdAt: new Date(),
+          upvoterIds: [session.userId],
+        };
+        getFallbackStore().hazards.unshift(item);
+        return item;
+      }
+    );
 
     return NextResponse.json({ report }, { status: 201 });
   } catch (err) {

@@ -1,6 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getSession } from "@/lib/auth";
+import { getFallbackStore, withDbFallback } from "@/lib/fallback-store";
 
 export const dynamic = "force-dynamic";
 
@@ -32,51 +33,94 @@ export async function PATCH(
       );
     }
 
-    const existing = await prisma.hazardReport.findUnique({
-      where: { id: params.id },
-    });
-    if (!existing) {
-      return NextResponse.json({ error: "Report not found" }, { status: 404 });
-    }
+    const updated = await withDbFallback(
+      async () => {
+        const existing = await prisma.hazardReport.findUnique({
+          where: { id: params.id },
+        });
+        if (!existing) return null;
 
-    const updated = await prisma.$transaction(async (tx) => {
-      const report = await tx.hazardReport.update({
-        where: { id: params.id },
-        data: {
-          status,
-          resolutionNote: resolutionNote ?? existing.resolutionNote,
-        },
-      });
+        return prisma.$transaction(async (tx) => {
+          const report = await tx.hazardReport.update({
+            where: { id: params.id },
+            data: {
+              status,
+              resolutionNote: resolutionNote ?? existing.resolutionNote,
+            },
+          });
 
-      await tx.notification.create({
-        data: {
-          userId: existing.reporterId,
-          title: `Report ${status}: ${existing.title}`,
+          await tx.notification.create({
+            data: {
+              userId: existing.reporterId,
+              title: `Report ${status}: ${existing.title}`,
+              body:
+                resolutionNote ||
+                `Municipal operations updated your hazard report status to ${status}.`,
+              type: "MODERATION",
+              link: "/safety",
+            },
+          });
+
+          await tx.auditLog.create({
+            data: {
+              actorId: session.userId,
+              action: `REPORT_${status}`,
+              targetType: "HazardReport",
+              targetId: existing.id,
+              metadataJson: JSON.stringify({
+                title: existing.title,
+                previousStatus: existing.status,
+                newStatus: status,
+                resolutionNote,
+              }),
+            },
+          });
+
+          return report;
+        });
+      },
+      () => {
+        const s = getFallbackStore();
+        const item = s.hazards.find((h) => h.id === params.id);
+        if (!item) return null;
+        const prev = item.status;
+        item.status = status;
+        if (resolutionNote !== null) item.resolutionNote = resolutionNote;
+
+        s.notifications.unshift({
+          id: `notif-${Date.now()}`,
+          userId: item.reporterId,
+          title: `Report ${status}: ${item.title}`,
           body:
             resolutionNote ||
             `Municipal operations updated your hazard report status to ${status}.`,
           type: "MODERATION",
+          read: false,
           link: "/safety",
-        },
-      });
+          createdAt: new Date(),
+        });
 
-      await tx.auditLog.create({
-        data: {
-          actorId: session.userId,
+        s.auditLogs.unshift({
+          id: `aud-${Date.now()}`,
           action: `REPORT_${status}`,
           targetType: "HazardReport",
-          targetId: existing.id,
+          targetId: item.id,
           metadataJson: JSON.stringify({
-            title: existing.title,
-            previousStatus: existing.status,
+            title: item.title,
+            previousStatus: prev,
             newStatus: status,
             resolutionNote,
           }),
-        },
-      });
+          createdAt: new Date(),
+          actor: { name: session.name, email: session.email },
+        });
+        return item;
+      }
+    );
 
-      return report;
-    });
+    if (!updated) {
+      return NextResponse.json({ error: "Report not found" }, { status: 404 });
+    }
 
     return NextResponse.json({ report: updated });
   } catch (err) {

@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { computeSmartRoute, type TravelMode } from "@/lib/geo";
+import { getFallbackStore, withDbFallback } from "@/lib/fallback-store";
 
 export const dynamic = "force-dynamic";
 
@@ -34,19 +35,26 @@ export async function POST(request: Request) {
       );
     }
 
-    const activeHazards = await prisma.hazardReport.findMany({
-      where: { status: { in: ["PENDING", "VERIFIED"] } },
-      select: {
-        id: true,
-        title: true,
-        type: true,
-        severity: true,
-        status: true,
-        lat: true,
-        lng: true,
-        address: true,
-      },
-    });
+    const activeHazards = await withDbFallback(
+      () =>
+        prisma.hazardReport.findMany({
+          where: { status: { in: ["PENDING", "VERIFIED"] } },
+          select: {
+            id: true,
+            title: true,
+            type: true,
+            severity: true,
+            status: true,
+            lat: true,
+            lng: true,
+            address: true,
+          },
+        }),
+      () =>
+        getFallbackStore().hazards.filter((h) =>
+          ["PENDING", "VERIFIED"].includes(h.status)
+        )
+    );
 
     const route = computeSmartRoute(
       { lat: origin.lat!, lng: origin.lng! },

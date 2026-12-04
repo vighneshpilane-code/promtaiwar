@@ -73,14 +73,15 @@ interface CityMap2DProps {
 
 const TILE_URLS: Record<
   BaseTileLayer,
-  { url: string; attribution: string }
+  { url: string; attribution: string; className?: string }
 > = {
   dark: {
-    url: "https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png",
-    attribution: "&copy; OpenStreetMap &copy; CARTO",
+    url: "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
+    attribution: "&copy; OpenStreetMap contributors",
+    className: "city-dark-tiles",
   },
   osm: {
-    url: "https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png",
+    url: "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
     attribution: "&copy; OpenStreetMap contributors",
   },
   satellite: {
@@ -147,6 +148,7 @@ export function CityMap2D({
     const tile = L.tileLayer(tileCfg.url, {
       attribution: tileCfg.attribution,
       maxZoom: 19,
+      className: tileCfg.className || "",
     }).addTo(map);
 
     const group = L.layerGroup().addTo(map);
@@ -155,7 +157,10 @@ export function CityMap2D({
     tileRef.current = tile;
     overlayGroupRef.current = group;
 
+    const resizeTimer = setTimeout(() => map.invalidateSize(), 150);
+
     return () => {
+      clearTimeout(resizeTimer);
       map.remove();
       mapRef.current = null;
       tileRef.current = null;
@@ -180,6 +185,7 @@ export function CityMap2D({
     tileRef.current = L.tileLayer(tileCfg.url, {
       attribution: tileCfg.attribution,
       maxZoom: 19,
+      className: tileCfg.className || "",
     }).addTo(map);
     tileRef.current.bringToBack();
   }, [baseLayer]);

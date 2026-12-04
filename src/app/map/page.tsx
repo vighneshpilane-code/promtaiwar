@@ -271,7 +271,7 @@ function MapExplorerContent() {
               className="rounded-lg border border-city-border bg-city-card px-3 py-2 text-xs text-slate-200 focus:border-city-primary focus:outline-none"
               aria-label="Map tile style"
             >
-              <option value="dark">CartoDB Dark Matter</option>
+              <option value="dark">City Dark Mode (OSM)</option>
               <option value="osm">OpenStreetMap Standard</option>
               <option value="satellite">Satellite Imagery</option>
             </select>
