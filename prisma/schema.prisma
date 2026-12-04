@@ -1,0 +1,205 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id              String           @id @default(cuid())
+  email           String           @unique
+  passwordHash    String
+  name            String
+  role            String           @default("RESIDENT") // ADMIN | RESIDENT | TOURIST
+  phone           String?
+  locality        String?
+  createdAt       DateTime         @default(now())
+  updatedAt       DateTime         @updatedAt
+  hazardReports   HazardReport[]
+  hazardUpvotes   HazardUpvote[]
+  bookmarks       Bookmark[]
+  notifications   Notification[]
+  emergencyAlerts EmergencyAlert[]
+  auditLogs       AuditLog[]
+}
+
+model Ward {
+  id                 String             @id @default(cuid())
+  name               String             @unique
+  code               String             @unique
+  description        String
+  centerLat          Float
+  centerLng          Float
+  areaSqKm           Float
+  transitScore       Int
+  healthcareScore    Int
+  schoolScore        Int
+  greenSpaceScore    Int
+  places             Place[]
+  buildings          BuildingCadastre[]
+  demographics       DemographicStat[]
+  alerts             EmergencyAlert[]
+  corridors          TrafficCorridor[]
+}
+
+model Place {
+  id          String     @id @default(cuid())
+  name        String
+  category    String     // ATTRACTION | HISTORICAL | DINING | HOTEL | HOSPITAL | TRANSIT
+  wardId      String
+  ward        Ward       @relation(fields: [wardId], references: [id], onDelete: Cascade)
+  lat         Float
+  lng         Float
+  rating      Float      @default(4.2)
+  reviewCount Int        @default(0)
+  priceTier   Int        @default(2) // 0=Free, 1..4=Budget..Luxury
+  address     String
+  description String
+  openHours   String     @default("09:00 - 21:00")
+  tags        String
+  imageUrl    String?
+  createdAt   DateTime   @default(now())
+  bookmarks   Bookmark[]
+
+  @@index([wardId])
+  @@index([category])
+}
+
+model BuildingCadastre {
+  id               String   @id @default(cuid())
+  parcelCode       String   @unique
+  name             String
+  wardId           String
+  ward             Ward     @relation(fields: [wardId], references: [id], onDelete: Cascade)
+  category         String   // RESIDENTIAL | COMMERCIAL | MIXED_USE | CIVIC | HERITAGE | HEALTHCARE
+  floors           Int
+  heightMeters     Float
+  builtYear        Int
+  housingUnits     Int      @default(0)
+  footprintAreaSqM Float
+  lat              Float
+  lng              Float
+  footprintGeoJson String
+  structuralGrade  String   @default("A")
+
+  @@index([wardId])
+  @@index([category])
+}
+
+model DemographicStat {
+  id               String @id @default(cuid())
+  wardId           String
+  ward             Ward   @relation(fields: [wardId], references: [id], onDelete: Cascade)
+  year             Int
+  population       Int
+  densityPerSqKm   Float
+  medianAge        Float
+  genderRatio      Int
+  avgHouseholdSize Float
+  age0to17Pct      Float
+  age18to35Pct     Float
+  age36to59Pct     Float
+  age60PlusPct     Float
+
+  @@unique([wardId, year])
+  @@index([year])
+}
+
+model HazardReport {
+  id             String         @id @default(cuid())
+  title          String
+  description    String
+  type           String         // WATERLOGGING | POTHOLE | ROAD_CLOSURE | STREETLIGHT | TRAFFIC_SIGNAL | OTHER
+  severity       String         @default("MEDIUM") // LOW | MEDIUM | HIGH | CRITICAL
+  status         String         @default("PENDING") // PENDING | VERIFIED | RESOLVED | REJECTED
+  lat            Float
+  lng            Float
+  address        String
+  upvotes        Int            @default(0)
+  reporterId     String
+  reporter       User           @relation(fields: [reporterId], references: [id], onDelete: Cascade)
+  resolutionNote String?
+  createdAt      DateTime       @default(now())
+  updatedAt      DateTime       @updatedAt
+  upvoteRecords  HazardUpvote[]
+
+  @@index([status])
+  @@index([type])
+}
+
+model HazardUpvote {
+  id        String       @id @default(cuid())
+  reportId  String
+  report    HazardReport @relation(fields: [reportId], references: [id], onDelete: Cascade)
+  userId    String
+  user      User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  createdAt DateTime     @default(now())
+
+  @@unique([reportId, userId])
+}
+
+model EmergencyAlert {
+  id          String    @id @default(cuid())
+  title       String
+  message     String
+  level       String    @default("INFO") // INFO | WARNING | CRITICAL
+  wardId      String?
+  ward        Ward?     @relation(fields: [wardId], references: [id], onDelete: SetNull)
+  active      Boolean   @default(true)
+  expiresAt   DateTime?
+  createdById String
+  createdBy   User      @relation(fields: [createdById], references: [id], onDelete: Cascade)
+  createdAt   DateTime  @default(now())
+
+  @@index([active])
+}
+
+model TrafficCorridor {
+  id              String   @id @default(cuid())
+  name            String   @unique
+  wardId          String
+  ward            Ward     @relation(fields: [wardId], references: [id], onDelete: Cascade)
+  congestionLevel String   // LOW | MODERATE | HIGH | SEVERE
+  delayMinutes    Int
+  avgSpeedKmh     Float
+  pathGeoJson     String
+  updatedAt       DateTime @updatedAt
+}
+
+model Bookmark {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  placeId   String
+  place     Place    @relation(fields: [placeId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now())
+
+  @@unique([userId, placeId])
+}
+
+model Notification {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  title     String
+  body      String
+  type      String   @default("INFO") // INFO | ALERT | MODERATION
+  read      Boolean  @default(false)
+  link      String?
+  createdAt DateTime @default(now())
+
+  @@index([userId, read])
+}
+
+model AuditLog {
+  id           String   @id @default(cuid())
+  actorId      String
+  actor        User     @relation(fields: [actorId], references: [id], onDelete: Cascade)
+  action       String
+  targetType   String
+  targetId     String
+  metadataJson String
+  createdAt    DateTime @default(now())
+}

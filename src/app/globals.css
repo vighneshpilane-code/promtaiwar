@@ -10,3 +10,21 @@ body {
   background-color: #080c16;
   color: #f1f5f9;
 }
+
+/* Custom Leaflet dark theme polish */
+.leaflet-container {
+  background: #080c16;
+  font-family: inherit;
+}
+
+.leaflet-popup-content-wrapper,
+.leaflet-popup-tip {
+  background: #0f172a !important;
+  color: #f1f5f9 !important;
+  border: 1px solid #1e293b;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55) !important;
+}
+
+.leaflet-popup-close-button {
+  color: #94a3b8 !important;
+}
